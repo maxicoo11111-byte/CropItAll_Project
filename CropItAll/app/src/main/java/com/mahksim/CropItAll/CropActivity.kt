@@ -1,6 +1,7 @@
 package com.mahksim.CropItAll
 
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -39,6 +40,12 @@ class CropActivity : AppCompatActivity() {
     private var isProcessing = false
     private lateinit var filesList: MutableList<FileItem>
 
+    // === ПЕРЕМЕННЫЕ ДЛЯ ОБЩЕЙ СТАТИСТИКИ СЕССИИ ===
+    private var sessionCroppedCount = 0
+    private var sessionOrigSize = 0L
+    private var sessionCropSize = 0L
+    private var initialFilesCount = 0 // Сколько файлов было в начале
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -52,6 +59,7 @@ class CropActivity : AppCompatActivity() {
 
         webinarName = intent.getStringExtra("webinarName") ?: "Вебинар"
         filesList = RepositoryProvider.fileRepository.cachedFiles.toMutableList()
+        initialFilesCount = filesList.size
 
         if (filesList.isEmpty()) {
             finish()
@@ -106,7 +114,10 @@ class CropActivity : AppCompatActivity() {
             context = this,
             files = filesList,
             scope = lifecycleScope,
-            onFirstImageLoaded = { findViewById<View>(R.id.progressBar).visibility = View.GONE }
+            onFirstImageLoaded = { findViewById<View>(R.id.progressBar).visibility = View.GONE },
+            onImageLoadError = {
+                findViewById<View>(R.id.btnCropIt).isEnabled = false
+            }
         )
         viewPager.adapter = adapter
 
@@ -115,7 +126,10 @@ class CropActivity : AppCompatActivity() {
 
         setupNavigation(filesList.size)
 
-        findViewById<View>(R.id.btnDone).setOnClickListener { showExitDialog() }
+        findViewById<View>(R.id.btnDone).setOnClickListener {
+            if (isProcessing) return@setOnClickListener
+            showExitDialog()
+        }
 
         findViewById<View>(R.id.btnCropIt).setOnClickListener {
             if (isProcessing) return@setOnClickListener
@@ -128,7 +142,10 @@ class CropActivity : AppCompatActivity() {
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() { showExitDialog() }
+            override fun handleOnBackPressed() {
+                if (isProcessing) return@handleOnBackPressed
+                showExitDialog()
+            }
         })
     }
 
@@ -157,12 +174,11 @@ class CropActivity : AppCompatActivity() {
 
                     if (savedUri != null) {
                         val cropSize = RepositoryProvider.fileRepository.getFileSize(savedUri)
-                        val saved = if (origSize > 0 && cropSize > 0) origSize - cropSize else 0L
 
-                        // СОХРАНЯЕМ ЖУРНАЛ
-                        val date = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date())
-                        val summary = getString(R.string.journal_format, date, webinarName, 1, 0, FileUtils.formatSize(saved))
-                        RepositoryProvider.settingsRepository.saveLastOperationSummary(summary)
+                        // НАКАПЛИВАЕМ СТАТИСТИКУ ПО ОДИНОЧНОЙ ОБРЕЗКЕ
+                        sessionCroppedCount++
+                        sessionOrigSize += origSize
+                        if (cropSize > 0) sessionCropSize += cropSize
 
                         RepositoryProvider.fileRepository.removeFileFromCache(currentFile.uri)
                         adapter.removeItem(currentPosition)
@@ -180,8 +196,9 @@ class CropActivity : AppCompatActivity() {
                         Toast.makeText(this@CropActivity, "Сохранено: $fileName", Toast.LENGTH_SHORT).show()
 
                         if (adapter.itemCount == 0) {
-                            Toast.makeText(this@CropActivity, "Все файлы обработаны", Toast.LENGTH_SHORT).show()
-                            finish()
+                            Toast.makeText(this@CropActivity, R.string.all_files_processed, Toast.LENGTH_SHORT).show()
+                            showReportDialog(deleteSources) // Показываем отчет и сохраняем статистику
+                            return@launch
                         }
                     }
                 }
@@ -192,9 +209,12 @@ class CropActivity : AppCompatActivity() {
     }
 
     private fun showCropAllDialog() {
+        val remainingCount = filesList.size - viewPager.currentItem
+        if (remainingCount <= 0) return
+
         AlertDialog.Builder(this)
             .setTitle(R.string.crop_all_confirm_title)
-            .setMessage(getString(R.string.crop_all_confirm_msg, webinarName))
+            .setMessage(getString(R.string.crop_all_confirm_msg, webinarName, remainingCount))
             .setPositiveButton(R.string.yes) { _, _ -> checkDeleteWarningAndProcess() }
             .setNegativeButton(R.string.no, null)
             .show()
@@ -204,12 +224,17 @@ class CropActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val deleteSources = RepositoryProvider.settingsRepository.getDeleteOriginalMode()
             if (deleteSources) {
-                AlertDialog.Builder(this@CropActivity)
+                val dialog = AlertDialog.Builder(this@CropActivity)
                     .setTitle(R.string.delete_warning_title)
                     .setMessage(R.string.delete_warning_msg)
                     .setPositiveButton(R.string.yes) { _, _ -> processAllImages() }
                     .setNegativeButton(R.string.no, null)
-                    .show()
+                    .create()
+
+                dialog.setOnShowListener {
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(Color.RED)
+                }
+                dialog.show()
             } else {
                 processAllImages()
             }
@@ -248,10 +273,9 @@ class CropActivity : AppCompatActivity() {
             }
 
             var processedCount = 0
-            var croppedCount = 0
-            var skippedCount = 0
-            var originalSize = 0L
-            var croppedSize = 0L
+            var batchCroppedCount = 0
+            var batchOrigSize = 0L
+            var batchCropSize = 0L
 
             val binFolderUri = if (!deleteSources) {
                 sourceFolderUri?.let { RepositoryProvider.fileRepository.createFolder(it, "Корзина") }
@@ -263,7 +287,8 @@ class CropActivity : AppCompatActivity() {
                 tvProgress.text = getString(R.string.processing_x_of_y, processedCount + 1, total)
                 pbProgress.progress = processedCount + 1
 
-                originalSize += RepositoryProvider.fileRepository.getFileSize(file.uri)
+                val fileOrigSize = RepositoryProvider.fileRepository.getFileSize(file.uri)
+                batchOrigSize += fileOrigSize
 
                 val croppedBitmap = BitmapUtils.cropBitmap(this@CropActivity, file.uri, rect)
                 if (croppedBitmap != null) {
@@ -273,9 +298,9 @@ class CropActivity : AppCompatActivity() {
                     croppedBitmap.recycle()
 
                     if (saved != null) {
-                        croppedCount++
+                        batchCroppedCount++
                         val actualSize = RepositoryProvider.fileRepository.getFileSize(saved)
-                        if (actualSize > 0) croppedSize += actualSize
+                        if (actualSize > 0) batchCropSize += actualSize
 
                         RepositoryProvider.fileRepository.removeFileFromCache(file.uri)
 
@@ -284,52 +309,73 @@ class CropActivity : AppCompatActivity() {
                         } else if (binFolderUri != null) {
                             RepositoryProvider.fileRepository.moveToBin(file.uri, file.name, binFolderUri)
                         }
-                    } else {
-                        skippedCount++
                     }
-                } else {
-                    skippedCount++
                 }
                 processedCount++
             }
 
-            // СОХРАНЯЕМ ЖУРНАЛ
-            val date = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date())
-            val freed = originalSize - croppedSize
-            val summary = getString(R.string.journal_format, date, webinarName, croppedCount, skippedCount, FileUtils.formatSize(freed))
-            RepositoryProvider.settingsRepository.saveLastOperationSummary(summary)
+            // ДОБАВЛЯЕМ РЕЗУЛЬТАТЫ МАССОВОЙ ОБРЕЗКИ К ОБЩЕЙ СТАТИСТИКЕ СЕССИИ
+            sessionCroppedCount += batchCroppedCount
+            sessionOrigSize += batchOrigSize
+            sessionCropSize += batchCropSize
 
             filesList.clear()
             adapter.notifyDataSetChanged()
 
             dialog.dismiss()
             isProcessing = false
-            showReportDialog(croppedCount, total, skippedCount, originalSize, croppedSize, deleteSources)
+            showReportDialog(deleteSources)
         }
     }
 
-    private fun showReportDialog(cropped: Int, total: Int, skipped: Int, origSize: Long, cropSize: Long, deleted: Boolean) {
-        val freed = origSize - cropSize
+    private fun showReportDialog(deleted: Boolean) {
+        // Если ничего не обрезали, отчет не нужен
+        if (sessionCroppedCount == 0) {
+            finish()
+            return
+        }
+
+        // Обновляем журнал на главном экране
+        val date = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date())
+        val freed = sessionOrigSize - sessionCropSize
+        val skipped = initialFilesCount - sessionCroppedCount
+        val summary = "$date | $webinarName\nОбрезано: $sessionCroppedCount   •   Пропущено: $skipped\nСэкономлено: ${formatFileSize(freed)}"
+
+        lifecycleScope.launch {
+            RepositoryProvider.settingsRepository.saveLastOperationSummary(summary)
+        }
+
+        // Показываем итоговый диалог
         val message = buildString {
-            append(getString(R.string.report_cropped, cropped, total))
+            append(getString(R.string.report_cropped, sessionCroppedCount, initialFilesCount))
             append("\n")
             append(getString(R.string.report_skipped, skipped))
             append("\n\n")
-            append(getString(R.string.report_sources_size, FileUtils.formatSize(origSize)))
+            append(getString(R.string.report_sources_size, formatFileSize(sessionOrigSize)))
             append("\n")
-            append(getString(R.string.report_cropped_size, FileUtils.formatSize(cropSize)))
+            append(getString(R.string.report_cropped_size, formatFileSize(sessionCropSize)))
             append("\n\n")
             if (deleted) {
-                append(getString(R.string.report_freed, FileUtils.formatSize(freed)))
+                append(getString(R.string.report_freed, formatFileSize(freed)))
             } else {
-                append(getString(R.string.report_freed_bin, FileUtils.formatSize(freed)))
+                append(getString(R.string.report_freed_bin, formatFileSize(freed)))
             }
         }
+
         AlertDialog.Builder(this)
             .setTitle(R.string.report_title)
             .setMessage(message)
             .setPositiveButton(android.R.string.ok) { _, _ -> finish() }
+            .setCancelable(false)
             .show()
+    }
+
+    private fun formatFileSize(bytes: Long): String {
+        return if (bytes > 1024 * 1024) {
+            String.format(Locale.US, "%.1f МБ", bytes / (1024.0 * 1024.0))
+        } else {
+            String.format(Locale.US, "%.1f КБ", bytes / 1024.0)
+        }
     }
 
     private fun setupNavigation(totalCount: Int) {
@@ -349,16 +395,77 @@ class CropActivity : AppCompatActivity() {
                 btnPrev.isEnabled = position > 0
                 btnNext.isEnabled = position < filesList.size - 1
                 btnLast.isEnabled = position < filesList.size - 1
+
+                findViewById<View>(R.id.btnCropIt).isEnabled = true
             }
         })
     }
 
     private fun showExitDialog() {
+        // Если ничего не обрезали за сессию — просто закрываем окно
+        if (sessionCroppedCount == 0) {
+            finish()
+            return
+        }
+
+        lifecycleScope.launch {
+            val deleteSources = RepositoryProvider.settingsRepository.getDeleteOriginalMode()
+
+            AlertDialog.Builder(this@CropActivity)
+                .setTitle(getString(R.string.exit_crop_title, webinarName))
+                .setMessage(R.string.exit_crop_message)
+                .setPositiveButton(R.string.exit) { _, _ ->
+                    showReportDialog(deleteSources)
+                }
+                .setNegativeButton(R.string.new_webinar) { _, _ ->
+                    showReportDialogBeforeNewWebinar(deleteSources)
+                }
+                .show()
+        }
+    }
+
+    private fun showReportDialogBeforeNewWebinar(deleted: Boolean) {
+        if (sessionCroppedCount == 0) {
+            showNewWebinarDialog()
+            return
+        }
+
+        val date = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date())
+        val freed = sessionOrigSize - sessionCropSize
+        val skipped = initialFilesCount - sessionCroppedCount
+        val summary = "$date | $webinarName\nОбрезано: $sessionCroppedCount   •   Пропущено: $skipped\nСэкономлено: ${formatFileSize(freed)}"
+
+        lifecycleScope.launch {
+            RepositoryProvider.settingsRepository.saveLastOperationSummary(summary)
+        }
+
+        val message = buildString {
+            append(getString(R.string.report_cropped, sessionCroppedCount, initialFilesCount))
+            append("\n")
+            append(getString(R.string.report_skipped, skipped))
+            append("\n\n")
+            append(getString(R.string.report_sources_size, formatFileSize(sessionOrigSize)))
+            append("\n")
+            append(getString(R.string.report_cropped_size, formatFileSize(sessionCropSize)))
+            append("\n\n")
+            if (deleted) {
+                append(getString(R.string.report_freed, formatFileSize(freed)))
+            } else {
+                append(getString(R.string.report_freed_bin, formatFileSize(freed)))
+            }
+        }
+
         AlertDialog.Builder(this)
-            .setTitle(getString(R.string.exit_crop_title, webinarName))
-            .setMessage(R.string.exit_crop_message)
-            .setPositiveButton(R.string.exit) { _, _ -> finish() }
-            .setNegativeButton(R.string.new_webinar) { _, _ -> showNewWebinarDialog() }
+            .setTitle(R.string.report_title)
+            .setMessage(message)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                // Сбрасываем счетчики перед новым вебинаром
+                sessionCroppedCount = 0
+                sessionOrigSize = 0L
+                sessionCropSize = 0L
+                showNewWebinarDialog()
+            }
+            .setCancelable(false)
             .show()
     }
 

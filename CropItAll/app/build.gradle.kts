@@ -8,10 +8,11 @@ android {
         version = release(36) {
             minorApiLevel = 1
         }
-    buildFeatures {
-            viewBinding = true
-        }
     }
+
+    buildFeatures {
+        viewBinding = true
+    } // <-- Убрана лишняя скобка
 
     defaultConfig {
         applicationId = "com.mahksim.CropItAll"
@@ -25,11 +26,12 @@ android {
 
     buildTypes {
         release {
-            optimization {
-                enable = false
-            }
+            isMinifyEnabled = false // <-- Исправлено на стандартную команду
+            // Если захотите включить оптимизацию кода, поменяйте на true и раскомментируйте строку ниже:
+            // proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11

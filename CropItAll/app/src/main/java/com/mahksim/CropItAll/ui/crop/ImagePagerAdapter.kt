@@ -24,7 +24,8 @@ class ImagePagerAdapter(
     private val context: Context,
     val files: MutableList<FileItem>, // MutableList для удаления
     private val scope: CoroutineScope,
-    private val onFirstImageLoaded: () -> Unit
+    private val onFirstImageLoaded: () -> Unit,
+    private val onImageLoadError: (position: Int) -> Unit
 ) : RecyclerView.Adapter<ImagePagerAdapter.ImageViewHolder>() {
 
     private var firstImageLoaded = false
@@ -67,7 +68,8 @@ class ImagePagerAdapter(
             if (bitmap != null) {
                 imageView.setImageBitmap(bitmap)
             } else {
-                imageView.setImageResource(android.R.drawable.ic_menu_gallery)
+                imageView.setImageResource(android.R.drawable.ic_menu_report_image)
+                onImageLoadError(position)
             }
             if (position == 0 && !firstImageLoaded) {
                 firstImageLoaded = true

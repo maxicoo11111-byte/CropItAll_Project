@@ -92,11 +92,13 @@ class CropOverlayView @JvmOverloads constructor(
 
     private fun recalculateHandleRadius() {
         val density = resources.displayMetrics.density
-        val minRadius = 9f * density
-        val maxRadius = 15f * density
+        // Уменьшили визуальный размер кружков
+        val minRadius = 6f * density
+        val maxRadius = 8f * density
         val tenPercent = minOf(cropRect.width(), cropRect.height()) * 0.1f
         handleRadius = tenPercent.coerceIn(minRadius, maxRadius)
-        touchZone = handleRadius * 2f
+        // Зона нажатия остается большой (48dp), чтобы пальцем было легко попасть
+        touchZone = 48f * density
     }
 
     fun setBitmapSize(w: Int, h: Int) {

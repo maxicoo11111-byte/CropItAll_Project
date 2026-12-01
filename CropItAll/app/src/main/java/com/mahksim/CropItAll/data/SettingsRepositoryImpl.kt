@@ -90,7 +90,7 @@ class SettingsRepositoryImpl(
 
     override suspend fun getDeleteOriginalMode(): Boolean {
         return context.dataStore.data.map { preferences ->
-            preferences[DELETE_ORIGINAL_MODE_KEY] ?: true
+            preferences[DELETE_ORIGINAL_MODE_KEY] ?: false // <-- ИЗМЕНЕНО НА false
         }.first()
     }
 
